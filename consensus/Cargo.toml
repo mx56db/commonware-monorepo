@@ -14,41 +14,45 @@ documentation = "https://docs.rs/commonware-consensus"
 workspace = true
 
 [dependencies]
+# The commonware crates are named by registry version, as in the published
+# crate, so a consumer can replace only this crate through [patch.crates-io] and
+# keep its other commonware crates from crates.io. The workspace root patches
+# them to the local crates.
 arbitrary = { workspace = true, optional = true, features = ["derive"] }
 bytes.workspace = true
 cfg-if.workspace = true
-commonware-actor.workspace = true
-commonware-broadcast.workspace = true
-commonware-codec.workspace = true
-commonware-coding.workspace = true
-commonware-cryptography = { workspace = true, features = ["bls12381"] }
-commonware-formatting.workspace = true
-commonware-macros.workspace = true
-commonware-math.workspace = true
-commonware-parallel.workspace = true
-commonware-resolver.workspace = true
-commonware-utils.workspace = true
+commonware-actor = "2026.9.0"
+commonware-broadcast = "2026.9.0"
+commonware-codec = { version = "2026.9.0", default-features = false }
+commonware-coding = "2026.9.0"
+commonware-cryptography = { version = "2026.9.0", default-features = false, features = ["bls12381"] }
+commonware-formatting = { version = "2026.9.0", default-features = false }
+commonware-macros = { version = "2026.9.0", default-features = false }
+commonware-math = { version = "2026.9.0", default-features = false }
+commonware-parallel = { version = "2026.9.0", default-features = false }
+commonware-resolver = "2026.9.0"
+commonware-utils = { version = "2026.9.0", default-features = false }
 futures.workspace = true
 rand = { workspace = true, features = ["std_rng"] }
 rand_core.workspace = true
 thiserror.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-commonware-macros = { workspace = true, features = ["std"] }
-commonware-p2p.workspace = true
-commonware-parallel = { workspace = true, features = ["std"] }
-commonware-runtime.workspace = true
-commonware-storage = { workspace = true, features = ["std"] }
+commonware-macros = { version = "2026.9.0", default-features = false, features = ["std"] }
+commonware-p2p = "2026.9.0"
+commonware-parallel = { version = "2026.9.0", default-features = false, features = ["std"] }
+commonware-runtime = "2026.9.0"
+commonware-storage = { version = "2026.9.0", default-features = false, features = ["std"] }
 pin-project.workspace = true
 rand_distr = { workspace = true, optional = true }
 rayon.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
-commonware-conformance.workspace = true
+commonware-conformance = "2026.9.0"
 commonware-consensus = { path = ".", features = ["mocks"] }
-commonware-resolver = { workspace = true, features = ["mocks"] }
-commonware-runtime = { workspace = true, features = ["test-utils"] }
+commonware-resolver = { version = "2026.9.0", features = ["mocks"] }
+commonware-runtime = { version = "2026.9.0", features = ["test-utils"] }
 paste.workspace = true
 rand = { workspace = true, features = ["alloc"] }
 rand_chacha.workspace = true

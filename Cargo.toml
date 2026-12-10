@@ -309,3 +309,22 @@ opt-level = 3
 
 [profile.test.package.x25519-dalek]
 opt-level = 3
+
+# commonware-consensus names these crates by registry version (see its
+# manifest); in this workspace they resolve to the local crates.
+[patch.crates-io]
+commonware-actor = { path = "actor" }
+commonware-broadcast = { path = "broadcast" }
+commonware-codec = { path = "codec" }
+commonware-coding = { path = "coding" }
+commonware-conformance = { path = "conformance" }
+commonware-cryptography = { path = "cryptography" }
+commonware-formatting = { path = "formatting" }
+commonware-macros = { path = "macros" }
+commonware-math = { path = "math" }
+commonware-p2p = { path = "p2p" }
+commonware-parallel = { path = "parallel" }
+commonware-resolver = { path = "resolver" }
+commonware-runtime = { path = "runtime" }
+commonware-storage = { path = "storage" }
+commonware-utils = { path = "utils" }
