@@ -520,6 +520,24 @@ impl Lookahead {
         current.admits(pending, self.term_length) || self.in_admission_window(current, pending)
     }
 
+    /// Returns true when a vote for `pending` should be held although it
+    /// is not yet admissible: a later view of `current`'s term, while
+    /// optimistic validation is on.
+    ///
+    /// A leader issues up to `optimistic_views` past the view it has
+    /// certified and broadcasts each proposal once. A follower enters the
+    /// same view later (it must first certify the previous one), so a
+    /// proposal can arrive one or more views past the follower's admission
+    /// window. Dropping it leaves the follower without a proposal for that
+    /// view, and once enough followers miss it the rest of the term is
+    /// abandoned. Held votes are bounded by the term length and are only
+    /// processed once the view is admissible (see [`Self::admits`]).
+    pub fn holds(&self, current: View, pending: View) -> bool {
+        !self.optimistic_views.is_zero()
+            && current < pending
+            && pending <= current.term_end(self.term_length)
+    }
+
     /// Returns the highest view in the admission window of `current`
     /// (`current` itself when the window is empty).
     pub fn admission_limit(&self, current: View) -> View {
@@ -594,11 +612,13 @@ cfg_if::cfg_if! {
 
             /// Returns whether a vote at `pending` is tracked: retained and no
             /// further ahead than the next view, the first view of the next
-            /// term, or a bounded same-term optimistic lookahead view,
-            /// bounding memory committed to unverified votes (see
-            /// [`View::admits`]).
+            /// term, or, with optimistic validation, the end of the current
+            /// term. That bounds the memory committed to unverified votes to
+            /// one term (see [`View::admits`] and [`Lookahead::holds`]).
             pub fn admits_vote(&self, pending: View) -> bool {
-                self.retains(pending) && self.lookahead.admits(self.current, pending)
+                self.retains(pending)
+                    && (self.lookahead.admits(self.current, pending)
+                        || self.lookahead.holds(self.current, pending))
             }
 
             /// Returns whether a certificate at `pending` is tracked:
@@ -8580,8 +8600,8 @@ mod tests {
         assert!(!viewport.admits_certificate(View::new(9)));
         assert!(viewport.admits_certificate(View::new(10_000)));
 
-        // With an optimistic window, votes are additionally admitted up to
-        // `optimistic_views` ahead within the current term
+        // With optimistic validation, votes are additionally held up to the
+        // end of the current term (term [21, 30]), never past it
         let optimistic = Viewport {
             lookahead: Lookahead {
                 optimistic_views: ViewDelta::new(2),
@@ -8591,8 +8611,10 @@ mod tests {
         };
         assert!(optimistic.admits_vote(View::new(26)));
         assert!(optimistic.admits_vote(View::new(27)));
-        assert!(!optimistic.admits_vote(View::new(28)));
+        assert!(optimistic.admits_vote(View::new(28)));
+        assert!(optimistic.admits_vote(View::new(30)));
         assert!(optimistic.admits_vote(View::new(31)));
+        assert!(!optimistic.admits_vote(View::new(32)));
 
         // The window never crosses the term boundary (term [21, 30])
         let term_edge = Viewport {

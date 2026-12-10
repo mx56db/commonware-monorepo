@@ -4596,6 +4596,137 @@ mod tests {
         optimistic_future_proposal_forwarded(ed25519::fixture);
     }
 
+    /// Regression: a leader pipelines up to `optimistic_views` past its own
+    /// current view, so its vote can reach a follower one view behind while
+    /// the proposal is still one past that follower's window. The vote must be
+    /// held and its proposal forwarded once the follower's view catches up;
+    /// the leader broadcasts it only once, so dropping it abandons the term.
+    fn same_term_proposal_beyond_window_forwarded_once_in_window<S, F>(mut fixture: F)
+    where
+        S: Scheme<Sha256Digest, PublicKey = PublicKey>,
+        F: FnMut(&mut deterministic::Context, &[u8], u32) -> Fixture<S>,
+    {
+        let n = 5;
+        let namespace = b"batcher_same_term_proposal_beyond_window".to_vec();
+        let epoch = Epoch::new(3350);
+        let executor = deterministic::Runner::timed(Duration::from_secs(10));
+        executor.start(|mut context| async move {
+            let Fixture {
+                participants,
+                schemes,
+                ..
+            } = fixture(&mut context, &namespace, n);
+
+            let oracle =
+                start_test_network_with_peers(context.child("network"), participants.clone()).await;
+
+            let reporter = test_reporter(&mut context, &schemes[0]);
+
+            let me = participants[0].clone();
+            let batcher_cfg = test_config(
+                schemes[0].clone(),
+                oracle.control(me.clone()),
+                reporter,
+                MockRelay::new(),
+                epoch,
+                BatcherOptions {
+                    lookahead: Lookahead {
+                        term_length: TermLength::new(commonware_utils::NZU32!(5)),
+                        optimistic_views: ViewDelta::new(2),
+                    },
+                    ..Default::default()
+                },
+            );
+            let (batcher, mut batcher_mailbox) = Actor::new(context.child("actor"), batcher_cfg);
+
+            let (voter_sender, mut voter_receiver) =
+                mailbox::new::<voter::Message<S, Sha256Digest>>(
+                    context.child("voter_mailbox"),
+                    NZUsize!(1024),
+                );
+            let voter_mailbox = voter::Mailbox::new(voter_sender);
+
+            let (_vote_sender, vote_receiver) = oracle
+                .control(me.clone())
+                .register(0, TEST_QUOTA)
+                .await
+                .unwrap();
+            let (_certificate_sender, certificate_receiver) = oracle
+                .control(me.clone())
+                .register(1, TEST_QUOTA)
+                .await
+                .unwrap();
+
+            let leader = Participant::new(1);
+            let leader_pk = participants[usize::from(leader)].clone();
+            let mut leader_sender = register_and_link_peer(
+                &oracle,
+                leader_pk,
+                me.clone(),
+                0,
+                Duration::from_millis(1),
+            )
+            .await;
+
+            batcher.start(voter_mailbox, vote_receiver, certificate_receiver);
+
+            let current_view = View::new(1);
+            batcher_mailbox.update(Span::none(), current_view, leader, View::zero(), None);
+
+            // Term [1, 5] with optimistic_views=2: at view 1 the window ends
+            // at view 3, so view 4 is one past it.
+            let future_view = View::new(4);
+            let proposal = Proposal::new(
+                Round::new(epoch, future_view),
+                View::new(3),
+                Sha256::hash(&[b"same_term_proposal_beyond_window"]),
+            );
+            let vote = Notarize::sign(&schemes[usize::from(leader)], proposal.clone()).unwrap();
+            let _ = leader_sender.send(
+                Recipients::One(me),
+                Vote::<S, Sha256Digest>::Notarize(vote).encode(),
+                true,
+            );
+
+            // Held, not forwarded: the view is not in the window yet.
+            select! {
+                message = voter_receiver.recv() => match message {
+                    Some(voter::Message::Proposal { .. }) => {
+                        panic!("proposal forwarded before its view entered the window")
+                    }
+                    Some(_) => {}
+                    None => panic!("voter channel closed"),
+                },
+                _ = context.sleep(Duration::from_millis(50)) => {}
+            }
+
+            // The follower advances one view; view 4 is now in its window.
+            batcher_mailbox.update(Span::none(), View::new(2), leader, View::zero(), None);
+
+            loop {
+                select! {
+                    message = voter_receiver.recv() => match message {
+                        Some(voter::Message::Proposal { proposal: p, .. }) => {
+                            assert_eq!(p.view(), future_view);
+                            assert_eq!(p.payload, proposal.payload);
+                            break;
+                        },
+                        Some(_) => continue,
+                        None => panic!("voter channel closed"),
+                    },
+                    _ = context.sleep(Duration::from_millis(250)) => {
+                        panic!("expected the held proposal for view {} once in the window", future_view)
+                    }
+                }
+            }
+        });
+    }
+
+    #[test_traced]
+    fn test_same_term_proposal_beyond_window_forwarded_once_in_window() {
+        same_term_proposal_beyond_window_forwarded_once_in_window(ed25519::fixture);
+    }
+
     /// Test that leader activity detection works correctly:
     /// 1. Leaders remain active before `skip_timeout` elapses.
     /// 2. Quiet networks fail open until a quorum has recent activity.
@@ -5536,7 +5667,7 @@ mod tests {
     }
 
     /// Admission is observed through the reporter: an admitted vote is
-    /// reported immediately, a vote beyond the window is not (see the
+    /// reported immediately, a vote beyond the current term is not (see the
     /// companion `..._can_construct_notarization` for buffered votes becoming
     /// usable).
     fn same_term_optimistic_future_votes_are_admitted<S, F>(mut fixture: F)
@@ -5610,8 +5741,8 @@ mod tests {
             let current_view = View::new(1);
             batcher_mailbox.update(Span::none(), current_view, peer, View::zero(), None);
 
-            // With optimistic_views=2 and term_length=5, view 3 is accepted while
-            // view 4 is still too far in the future.
+            // With optimistic_views=2 and term_length=5, view 3 is in the
+            // admission window.
             let accepted_view = View::new(3);
             let accepted_payload = Sha256::hash(&[b"accepted_optimistic_view"]);
             let accepted_vote = Notarize::sign(
@@ -5644,12 +5775,14 @@ mod tests {
                 );
             }
 
-            let rejected_view = View::new(4);
+            // The term is [1, 5]: a later view of it is held, and view 6 is
+            // the next term's start, so view 7 is the first one dropped.
+            let rejected_view = View::new(7);
             let rejected_vote = Notarize::sign(
                 &schemes[usize::from(peer)],
                 Proposal::new(
                     Round::new(epoch, rejected_view),
-                    View::new(3),
+                    View::new(6),
                     Sha256::hash(&[b"rejected_optimistic_view"]),
                 ),
             )
@@ -5663,7 +5796,7 @@ mod tests {
 
             assert!(
                 !reporter.notarizes.lock().contains_key(&rejected_view),
-                "view beyond optimistic depth should still be dropped"
+                "view beyond the current term and the next term's start should still be dropped"
             );
         });
     }
